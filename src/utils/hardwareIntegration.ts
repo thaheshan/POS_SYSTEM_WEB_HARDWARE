@@ -95,27 +95,13 @@ export async function openCashDrawer(source?: string): Promise<{ success: boolea
     httpMethod: "POST",
   }).catch(() => {});
 
-  // Primary Path: Use integrated NestJS Backend Hardware API (POST /api/v1/hardware/open-drawer)
-  // Clean request, no browser port-hunting, works seamlessly across all devices & browsers
-  try {
-    const apiRes = await api.post("/hardware/open-drawer");
-    const resData = apiRes.data?.data || apiRes.data;
-    if (resData && (resData.success !== false) && (apiRes.status === 200 || apiRes.status === 201)) {
-      console.log(`[Hardware Integration] ✅ Cash drawer kick successful via Backend API [HTTP ${apiRes.status}]:`, resData);
-      return {
-        success: true,
-        message: resData.message || "Cash drawer opened.",
-      };
-    }
-  } catch (err: any) {
-    console.warn("[Hardware Integration] Backend hardware endpoint unavailable, attempting direct agent fallback...", err?.message || err);
-  }
-
-  // Fallback Path: Direct fetch to Print Agent (if configured in Settings or running on LAN till PC)
+  // Primary Path: Contact the local/LAN Print Agent running on the till PC directly from the browser.
+  // This MUST run first because a cloud backend (Railway) cannot reach a shop's local USB printer or localhost:9100.
   const agentUrl = getAgentUrl();
+  let agentError = "";
   try {
     const ctrl = new AbortController();
-    const tid = setTimeout(() => ctrl.abort(), 2000);
+    const tid = setTimeout(() => ctrl.abort(), 3000);
     const agentRes = await fetch(`${agentUrl}/drawer-kick`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -124,20 +110,50 @@ export async function openCashDrawer(source?: string): Promise<{ success: boolea
     });
     clearTimeout(tid);
 
-    if (agentRes.ok) {
-      const data = await agentRes.json().catch(() => ({}));
-      console.log(`[Hardware Integration] ✅ Cash drawer kick sent via agent (${agentUrl}) [HTTP ${agentRes.status}]:`, data);
-      return { success: true, message: `Cash drawer kick sent via agent (${agentUrl}).` };
+    const data = await agentRes.json().catch(() => ({}));
+    if (agentRes.ok && data?.success !== false) {
+      console.log(`[Hardware Integration] ✅ Cash drawer kick sent via Print Agent (${agentUrl}) [HTTP ${agentRes.status}]:`, data);
+      return {
+        success: true,
+        message: data?.detail?.printer
+          ? `Cash drawer opened via ${data.detail.printer}.`
+          : `Cash drawer opened via print agent (${agentUrl}).`,
+      };
+    } else {
+      agentError = data?.message || `Agent returned HTTP ${agentRes.status}`;
+      console.warn(`[Hardware Integration] ❌ Print Agent at ${agentUrl} reported error:`, agentError);
+      return {
+        success: false,
+        message: `Printer error: ${agentError}`,
+      };
     }
   } catch (err: any) {
-    console.warn(`[Hardware Integration] Agent fallback at ${agentUrl} unreachable:`, err?.message || err);
+    agentError = err?.name === "AbortError" ? "Connection timed out" : (err?.message || "Agent unreachable");
+    console.warn(`[Hardware Integration] Print Agent unreachable at ${agentUrl} (${agentError}), trying Backend API fallback...`);
   }
 
-  // Both paths failed
-  console.warn(`[Hardware Integration] ❌ Cash drawer trigger unsuccessful.`);
+  // Fallback Path: Try Backend API (only works if backend is running on the till PC or has a reachable print_agent_url)
+  try {
+    const apiRes = await api.post("/hardware/open-drawer");
+    const resData = apiRes.data?.data || apiRes.data;
+    if ((apiRes.status === 200 || apiRes.status === 201) && resData?.success === true) {
+      console.log(`[Hardware Integration] ✅ Cash drawer kick sent via Backend API [HTTP ${apiRes.status}]:`, resData);
+      return {
+        success: true,
+        message: resData.message || "Cash drawer opened via backend API.",
+      };
+    }
+    const apiMsg = resData?.message || "No local printer reachable from backend server.";
+    console.warn(`[Hardware Integration] Backend API could not open drawer:`, apiMsg);
+  } catch (err: any) {
+    console.warn("[Hardware Integration] Backend hardware endpoint failed:", err?.message || err);
+  }
+
+  // Both paths failed — report honest failure so cashier/owner knows the drawer was NOT kicked
+  console.warn(`[Hardware Integration] ❌ Cash drawer NOT opened.`);
   return {
     success: false,
-    message: `Could not reach cash drawer. Check printer connection in Settings → Hardware.`,
+    message: `Print agent not reachable at ${agentUrl}. Start START_AGENT.bat on the till PC (or set its IP in Settings → Printing).`,
   };
 }
 
@@ -150,11 +166,11 @@ export async function printThermalReceipt(
 ): Promise<{ success: boolean; message: string }> {
   const rawTextStream = formatESCPosTextStream(payload, 48);
 
-  // Attempt 1: Fast check if Print Agent is running (200ms max)
+  // Attempt 1: Send to configured Print Agent (3s timeout; ERR_CONNECTION_REFUSED fails immediately when offline)
   const agentUrl = getAgentUrl();
   try {
     const controller = new AbortController();
-    const timeoutId = setTimeout(() => controller.abort(), 200);
+    const timeoutId = setTimeout(() => controller.abort(), 3000);
     const agentRes = await fetch(`${agentUrl}/print`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
