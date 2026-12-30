@@ -558,7 +558,9 @@ export default function PaymentConfirmation({
     toastInfo("Sending Cash Drawer Kick signal...");
     const res = await openCashDrawer('POS Payment Screen Manual Kick');
     if (res.success) {
-      toastSuccess("Cash drawer opened!");
+      toastSuccess(res.message || "Cash drawer opened!");
+    } else {
+      toastError(res.message || "Failed to open cash drawer.");
     }
   };
 

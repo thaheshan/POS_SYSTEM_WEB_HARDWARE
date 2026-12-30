@@ -1918,9 +1918,9 @@ export default function POSPage() {
     toast.info('Sending cash drawer kick signal...');
     const res = await openCashDrawer('POS Screen Action Bar');
     if (res.success) {
-      toast.success('Cash drawer opened!');
+      toast.success(res.message || 'Cash drawer opened!');
     } else {
-      toast.error('Failed to open cash drawer.');
+      toast.error(res.message || 'Failed to open cash drawer.');
     }
   };
 
